@@ -431,3 +431,10 @@ label.btn.busy { opacity: .7; pointer-events: none; }
 .xkcd-img img { max-width: 100%; height: auto; border-radius: 6px; background: #fff; padding: 6px; }
 .xkcd-alt { color: var(--muted); font-size: 14px; max-width: 640px; margin: 10px auto; }
 .xkcd-trans { white-space: pre-wrap; background: var(--bg2); padding: 10px; border-radius: 8px; font-size: 13px; }
+
+/* Pilhas (Estante agrupada) */
+.stk-block { margin-top: 24px; }
+.stk-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.stk-head .sec { margin: 18px 0 4px; }
+.stk-head .more { font-size: 13px; color: var(--muted); }
+.stk-head .more:hover { color: var(--accent); }

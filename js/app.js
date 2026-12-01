@@ -25,6 +25,8 @@ const routes = [
   [/^#\/adicionar(?:\?.*)?$/, addPage],
   [/^#\/conquistas$/, achievementsPage],
   [/^#\/biblioteca$/, libraryPage],
+  [/^#\/biblioteca\/plana$/, libraryFlatPage],
+  [/^#\/pilha\/([^/]+)\/(.+)$/, stackPage],
   [/^#\/recentes$/, recentPage],
   [/^#\/ajustes$/, settingsPage],
   // Catálogo além da estante
@@ -293,9 +295,125 @@ function bindFilters(key, f, render) {
   });
 }
 
-const shelfTabs = (on) => `<div class="tabs"><a class="tab ${on === 'lib' ? 'on' : ''}" href="#/biblioteca">Toda a estante</a><a class="tab ${on === 'rec' ? 'on' : ''}" href="#/recentes">Últimos adicionados</a><a class="tab ${on === 'exp' ? 'on' : ''}" href="#/explorar">Por categoria</a></div>`;
+const shelfTabs = (on) => `<div class="tabs">
+  <a class="tab ${on === 'stk' ? 'on' : ''}" href="#/biblioteca">Por herói e série</a>
+  <a class="tab ${on === 'lib' ? 'on' : ''}" href="#/biblioteca/plana">Toda a estante</a>
+  <a class="tab ${on === 'rec' ? 'on' : ''}" href="#/recentes">Últimos adicionados</a>
+  <a class="tab ${on === 'exp' ? 'on' : ''}" href="#/explorar">Por categoria</a>
+</div>`;
 
+// "Pilha" de um grupo: herói de uma HQ ou série de um mangá. Define como agrupar a estante.
+function groupsOf(items) {
+  const bySlug = new Map();
+  const slug = (label, kind) => `${kind}:${norm(label)}`;
+  const add = (label, kind, it) => {
+    const k = slug(label, kind);
+    let g = bySlug.get(k);
+    if (!g) { g = { key: k, label, kind, items: [] }; bySlug.set(k, g); }
+    g.items.push(it);
+  };
+  for (const it of items) {
+    const isManga = it.kind === 'Mangá' || it.kind === 'Manhwa/Webtoon';
+    if (isManga) {
+      // Mangá/manhwa: agrupa pela série (um nome só)
+      add(it.series || it.title, 'serie', it);
+      continue;
+    }
+    const heroes = it.characters || [];
+    if (heroes.length) {
+      // HQ pode entrar em mais de uma pilha; o personagem principal fica em cima.
+      const main = it.mainCharacter || heroes[0];
+      add(main, 'heroi', it);
+      for (const h of heroes.slice(0, 3)) if (h !== main) add(h, 'heroi', it);
+    } else if (it.series) {
+      add(it.series, 'serie', it);
+    } else {
+      add('Avulsos', 'avulso', it);
+    }
+  }
+  return [...bySlug.values()];
+}
+
+// Estante agrupada: cada pilha é um herói ou uma série.
 function libraryPage() {
+  const f = loadFilters('stkf', { q: '', from: '', to: '', kind: '', sort: 'order' });
+  view.innerHTML = `<div class="page"><h1>Estante</h1>${shelfTabs('stk')}${filterBar(f)}
+    <p id="stkcount" class="muted"></p>
+    <div id="stktiles" class="tiles"></div>
+  </div>`;
+  const render = () => {
+    const its = applyFilters(store.items(), f);
+    const P = store.progressMap();
+    const groups = groupsOf(its).sort((a, b) => b.items.length - a.items.length || a.label.localeCompare(b.label, 'pt-BR'));
+    $('#stkcount').textContent = `${groups.length} ${groups.length === 1 ? 'pilha' : 'pilhas'} · ${its.length} ${its.length === 1 ? 'item' : 'itens'}`;
+    $('#stktiles').innerHTML = groups.map((g) => {
+      const sorted = [...g.items].sort(readingOrder);
+      const covers = sorted.slice(0, 3);
+      const done = g.items.filter((i) => P.get(i.id)?.finished).length;
+      const href = `#/pilha/${enc(g.kind)}/${enc(g.label)}`;
+      return `<a class="tile" href="${href}" style="--h:${hue(g.label)}">
+        <div class="mosaic">${covers.map((c) => coverHtml(c)).join('')}</div>
+        <div class="tile-txt">
+          <b>${esc(g.label)}</b>
+          <span>${g.items.length} ${g.items.length === 1 ? 'item' : 'itens'} · ${done} lidos · ${esc({ heroi: 'herói', serie: 'série', avulso: 'avulsos' }[g.kind] || '')}</span>
+          <div class="pbar"><i style="width:${Math.round((done / g.items.length) * 100)}%"></i></div>
+        </div>
+      </a>`;
+    }).join('') || empty('Nada por aqui', 'Adicione quadrinhos para formar suas pilhas.');
+  };
+  bindFilters('stkf', f, render);
+  render();
+}
+
+// Página da pilha: sagas e arcos primeiro; depois os avulsos.
+function stackPage(kind, label) {
+  const lblN = norm(label);
+  const its = store.items().filter((it) => {
+    if (kind === 'heroi') return (it.characters || []).some((h) => norm(h) === lblN);
+    if (kind === 'serie') return norm(it.series || it.title) === lblN;
+    return !(it.characters || []).length && !it.series;
+  });
+  const P = store.progressMap();
+  const sortedAll = [...its].sort(readingOrder);
+  // Sagas e arcos presentes nos itens desta pilha.
+  const bySaga = new Map();
+  const byArc = new Map();
+  const bySeries = new Map();
+  const loose = [];
+  for (const it of its) {
+    let placed = false;
+    for (const s of it.sagas || []) { if (!bySaga.has(s)) bySaga.set(s, []); bySaga.get(s).push(it); placed = true; }
+    for (const a of it.storyArcs || []) { if (!byArc.has(a)) byArc.set(a, []); byArc.get(a).push(it); placed = true; }
+    if (!placed) {
+      if (it.series) { if (!bySeries.has(it.series)) bySeries.set(it.series, []); bySeries.get(it.series).push(it); }
+      else loose.push(it);
+    }
+  }
+  const done = its.filter((i) => P.get(i.id)?.finished).length;
+  const next = sortedAll.find((i) => !P.get(i.id)?.finished);
+  const block = (title, items, { dim, href }) => `<section class="stk-block">
+    <div class="stk-head"><h3 class="sec">${esc(title)}${dim ? ` <small>${items.length}</small>` : ''}</h3>${href ? `<a class="more" href="${href}">Ver no catálogo</a>` : ''}</div>
+    <div class="grid">${[...items].sort(readingOrder).map((i) => card(i, { sub: i.year ? String(i.year) : '' })).join('')}</div>
+  </section>`;
+  const sagaBlocks = [...bySaga.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, items]) => block(`Saga: ${name}`, items, { dim: true, href: catHref('sagas', name) })).join('');
+  const arcBlocks = [...byArc.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, items]) => block(`Arco: ${name}`, items, { dim: true, href: catHref('storyArcs', name) })).join('');
+  const seriesBlocks = [...bySeries.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, items]) => block(`Série: ${name}`, items, { dim: true })).join('');
+  const looseBlock = loose.length ? block(kind === 'serie' ? 'Edições' : 'Avulsos (sem saga nem arco)', loose, { dim: true }) : '';
+  view.innerHTML = `<div class="page">
+    <a class="crumb" href="#/biblioteca">← Estante</a>
+    <div class="cat-head" style="--h:${hue(label)}">
+      <small class="kicker">${kind === 'heroi' ? 'Herói' : kind === 'serie' ? 'Série' : 'Avulsos'}</small>
+      <h1>${esc(label)}</h1>
+      <p>${its.length} ${its.length === 1 ? 'item' : 'itens'} · ${done} concluídos</p>
+      <div class="pbar big"><i style="width:${its.length ? Math.round((done / its.length) * 100) : 0}%"></i></div>
+      ${next ? `<div class="actions"><a class="btn" href="#/ler/${enc(next.id)}">▶ Ler próximo: ${esc(next.title)}</a>${kind === 'heroi' ? `<a class="btn ghost" href="${catHref('characters', label)}">Ver tudo deste herói</a>` : ''}</div>` : ''}
+    </div>
+    ${sagaBlocks}${arcBlocks}${seriesBlocks}${looseBlock}
+  </div>`;
+}
+
+// Estante plana (mantém o modo antigo para quem gosta da visão corrida).
+function libraryFlatPage() {
   const f = loadFilters('libf', { q: '', from: '', to: '', kind: '', sort: 'order' });
   view.innerHTML = `<div class="page"><h1>Estante</h1>${shelfTabs('lib')}${filterBar(f)}<p id="libcount" class="muted"></p><div class="grid" id="libgrid"></div></div>`;
   const render = () => {
