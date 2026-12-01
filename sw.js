@@ -1,5 +1,5 @@
 // Service worker: app shell em cache para abrir offline; bibliotecas de CDN em cache sob demanda.
-const VERSION = 'gibiteca-v6';
+const VERSION = 'gibiteca-v7';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'js/app.js', 'js/db.js', 'js/store.js', 'js/catalog.js', 'js/metadata.js', 'js/formats.js',

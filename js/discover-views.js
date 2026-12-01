@@ -76,7 +76,8 @@ function shelfIndex() {
     }
     if (it.anilistId) byAnilist.set(String(it.anilistId), it);
   }
-  const find = (e) => byKey.get(e.key)
+  const find = (e) => (e.src === 'item' ? store.item(e.id) : null)
+    || byKey.get(e.key)
     || (e.src === 'anilist' ? byAnilist.get(String(e.id)) || bySeries.get(norm(e.title)) : null)
     || (e.number != null && e.seriesName && !e.isSeries ? bySeriesNum.get(`${norm(e.seriesName)}#${parseFloat(e.number)}`) : null)
     || (e.src === 'ol' ? bySeries.get(norm(e.title)) : null)
@@ -86,6 +87,7 @@ function shelfIndex() {
 
 export function workHref(e) {
   if (e.isSeries || e.type === 'serie') return `#/serie/${e.src}/${enc(e.id)}`;
+  if (e.src === 'item') return `#/item/${enc(e.id)}`; // HQ que já está na estante
   if (e.src === 'xkcd') return `#/webcomic/xkcd/${enc(e.id)}`;
   if (e.src === 'libby') return e.url; // abre no Libby, por fora
   return `#/obra/${e.src}/${enc(e.id)}${e.src === 'ol' && e.edition ? `?ed=${enc(e.edition)}` : ''}`;
@@ -127,12 +129,12 @@ const credits = () => `<div class="page"><p class="credits muted small">Catálog
   <a href="https://commons.wikimedia.org" target="_blank" rel="noopener">Wikimedia Commons</a>.
   Só aparece o que já foi lançado até hoje.</p></div>`;
 
-function discHead(tab, q = '') {
+function discHead(tab, q = '', title = 'Lançamentos') {
   const tabs = [['hub', '#/lancamentos', 'Destaques'], ['hqs', '#/lancamentos/hqs', 'HQs da semana'], ['mangas', '#/lancamentos/mangas', 'Mangás'],
     ['livros', '#/lancamentos/livros', 'Livros e volumes'], ['gratis', '#/lancamentos/gratis', 'Grátis e livres'],
     ['biblioteca', '#/lancamentos/biblioteca', 'Biblioteca pública'], ['webcomics', '#/lancamentos/webcomics', 'Webcomics'],
     ['lista', '#/lista', 'Minha lista']];
-  return `<h1>Lançamentos</h1>
+  return `<h1>${esc(title)}</h1>
     <form class="gsearch" id="gsearch" role="search"><input type="search" name="q" value="${esc(q)}" placeholder="Buscar HQs, mangás, séries, personagens, autores…" autocomplete="off" enterkeyhint="search" aria-label="Buscar no catálogo"><button class="btn">Buscar</button></form>
     <div class="tabs">${tabs.map(([k, h, l]) => `<a class="tab ${k === tab ? 'on' : ''}" href="${h}">${l}</a>`).join('')}</div>`;
 }
@@ -472,21 +474,67 @@ export function searchPage() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Minha lista
-export function listPage() {
-  const L = store.lists();
-  const want = Object.values(L.want).sort((a, b) => b.addedAt - a.addedAt);
-  const follow = Object.values(L.follow).sort((a, b) => b.addedAt - a.addedAt);
+// Minha lista: "Quero ler" (catálogo e estante) e "Acompanhando"
+
+/** Entradas da lista "Quero ler", já resolvidas: itens da estante pegam título e capa atuais;
+ *  itens removidos da estante somem. Não lidos primeiro, depois os mais recentes. */
+export function wantEntries() {
+  const P = store.progressMap();
   const shelf = shelfIndex();
+  const out = [];
+  for (const e of Object.values(store.lists().want)) {
+    if (e.src === 'item') {
+      const it = store.item(e.id);
+      if (!it) continue;
+      out.push({ ...e, title: it.title, cover: it.cover, seriesName: it.series, number: it.number, year: it.year, _done: !!P.get(it.id)?.finished });
+    } else {
+      const it = shelf.find(e);
+      out.push({ ...e, _done: !!(it && P.get(it.id)?.finished) });
+    }
+  }
+  return out.sort((a, b) => (a._done - b._done) || (b.addedAt || 0) - (a.addedAt || 0));
+}
+export const wantPendingCount = () => wantEntries().filter((e) => !e._done).length;
+
+const wantSub = (e) => (e.src === 'item' ? ['Na estante', e.year].filter(Boolean).join(' · ') : [SRC[e.src], e.date ? fmtDay(e.date) : e.year].filter(Boolean).join(' · '));
+
+/** Fileira "Quero ler" para o Início. */
+export function wantRow() {
+  const pending = wantEntries().filter((e) => !e._done);
+  if (!pending.length) return '';
+  return xrow(`Quero ler (${pending.length})`, pending.slice(0, 20), { href: '#/lista', sub: wantSub, shelf: shelfIndex() });
+}
+
+export function listPage() {
+  const want = wantEntries();
+  const pending = want.filter((e) => !e._done);
+  const done = want.filter((e) => e._done);
+  const follow = Object.values(store.lists().follow).sort((a, b) => b.addedAt - a.addedAt);
+  const shelf = shelfIndex();
+  // Cartão com botão de remover da lista (o botão fica fora do <a> para não navegar).
+  const wcard = (e) => `<div class="wcard">${xcard(e, { shelf, sub: wantSub(e) })}<button class="wrm" data-key="${esc(e.key)}" title="Tirar da lista" aria-label="Tirar ${esc(e.title)} da lista">×</button></div>`;
   const grid = (list, sub) => `<div class="grid">${list.map((e) => xcard(e, { shelf, sub: sub(e) })).join('')}</div>`;
-  view().innerHTML = `<div class="page disc">${discHead('lista')}
+  view().innerHTML = `<div class="page disc">${discHead('lista', '', 'Minha lista')}
+    <h3 class="sec">Quero ler <small>${pending.length}</small></h3>
+    ${pending.length ? `<div class="grid">${pending.map(wcard).join('')}</div>`
+      : '<p class="muted">Nada na lista ainda. Toque em <b>☆ Quero ler</b> na página de uma HQ — da sua estante ou de Lançamentos — para guardar aqui.</p>'}
+    ${done.length ? `<h3 class="sec">Já lidos da lista <small>${done.length}</small></h3><div class="grid">${done.map(wcard).join('')}</div>` : ''}
     <h3 class="sec">Acompanhando <small>${follow.length}</small></h3>
     ${follow.length ? grid(follow, (e) => (e.type === 'serie' ? `Série · ${SRC[e.src]}` : kindSub(e))) : '<p class="muted">Acompanhe uma série da Marvel ou da DC, ou um mangá, para ver aqui e no Início o que saiu de novo.</p>'}
     <div id="fupd"></div>
-    <h3 class="sec">Quero ler <small>${want.length}</small></h3>
-    ${want.length ? grid(want, (e) => [SRC[e.src], e.date ? fmtDay(e.date) : e.year].filter(Boolean).join(' · ')) : '<p class="muted">Use “Quero ler” na página de uma obra para guardar aqui.</p>'}
   </div>${credits()}`;
   bindHead();
+  view().querySelectorAll('.wrm').forEach((b) => {
+    b.onclick = async () => {
+      const e = store.lists().want[b.dataset.key];
+      if (!e) return;
+      const title = b.closest('.wcard').querySelector('.ct')?.textContent || '';
+      await store.toggleList('want', e, false);
+      if (e.src === 'item') { const it = store.item(e.id); if (it) { it.wanted = false; await store.saveItem(it); } }
+      toast(`“${esc(title)}” saiu da lista.`);
+      listPage();
+    };
+  });
   if (follow.some((f) => f.type === 'serie')) {
     const el = $('#fupd');
     el.innerHTML = '<div class="slot"></div>';

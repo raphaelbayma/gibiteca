@@ -80,7 +80,14 @@ async function celebrate(list) {
   if (list.length > 4) toast(`+${list.length - 4} conquistas desbloqueadas`);
 }
 
+// Contador da "Minha lista" no menu (itens "Quero ler" ainda não lidos).
+function updateWantCount() {
+  const n = DV.wantPendingCount();
+  document.querySelectorAll('.navcount').forEach((el) => { el.textContent = n; el.hidden = !n; });
+}
+
 store.on(async (type) => {
+  if (type === 'lists' || type === 'items' || type === 'progress') updateWantCount();
   if (type === 'progress' || type === 'items') {
     const fresh = await checkAchievements();
     if (fresh.length) celebrate(fresh);
@@ -98,7 +105,7 @@ function home() {
       <p>Adicione HQs e mangás que você tem no aparelho (CBZ, CBR, PDF), cole um link direto ou um magnet, ou garimpe o acervo do Internet Archive.
       Tudo fica organizado por herói, saga, arco, editora e era, e cada leitura conta para suas conquistas.</p>
       <div class="actions"><a class="btn" href="#/adicionar">Adicionar quadrinhos</a><a class="btn ghost" href="#/lancamentos">Ver lançamentos</a><a class="btn ghost" href="#/adicionar?ia">Explorar Internet Archive</a></div>
-    </div><div id="home-rel"></div>`;
+    </div>${DV.wantRow()}<div id="home-rel"></div>`;
     DV.homeReleaseRows($('#home-rel'));
     return;
   }
@@ -138,6 +145,7 @@ function home() {
   </section>`;
 
   html += row('Continuar lendo', reading.slice(0, 20), { sub: (i) => `${pct(i)}% lido` });
+  html += DV.wantRow();
   html += row('Próximos da fila', nextUp);
   html += row('Últimos adicionados', recent, { href: '#/recentes' });
   html += '<div id="home-rel"></div>';
@@ -300,6 +308,7 @@ const shelfTabs = (on) => `<div class="tabs">
   <a class="tab ${on === 'lib' ? 'on' : ''}" href="#/biblioteca/plana">Toda a estante</a>
   <a class="tab ${on === 'rec' ? 'on' : ''}" href="#/recentes">Últimos adicionados</a>
   <a class="tab ${on === 'exp' ? 'on' : ''}" href="#/explorar">Por categoria</a>
+  <a class="tab" href="#/lista">Quero ler${DV.wantPendingCount() ? ` (${DV.wantPendingCount()})` : ''}</a>
 </div>`;
 
 // "Pilha" de um grupo: herói de uma HQ ou série de um mangá. Define como agrupar a estante.
@@ -479,6 +488,8 @@ function itemPage(id) {
   const [catSrc, ...catRest] = (it.catalogKey || '').split(':');
   const catHrefItem = it.catalogKey ? `#/obra/${catSrc}/${enc(catRest.join(':'))}` : null;
   const remote = it.source.type !== 'file';
+  const wantKey = `item:${it.id}`;
+  const wanted = store.inList('want', wantKey) || !!(it.catalogKey && store.inList('want', it.catalogKey));
 
   view.innerHTML = `<div class="page item">
     <div class="item-top" style="--h:${hue(it.series)}">
@@ -491,6 +502,7 @@ function itemPage(id) {
         <div class="actions">
           <a class="btn" href="#/ler/${enc(it.id)}">▶ ${p && !p.finished ? 'Continuar' : p?.finished ? 'Ler de novo' : 'Ler'}</a>
           <button class="btn ghost" id="b-done">${p?.finished ? 'Marcar como não lido' : 'Marcar como lido'}</button>
+          <button class="btn ghost" id="b-want" aria-pressed="${wanted}">${wanted ? '★ Na lista Quero ler' : '☆ Quero ler'}</button>
           ${remote ? `<button class="btn ghost" id="b-off">${it.offline ? 'Remover do offline' : 'Guardar offline'}</button>` : ''}
           <button class="btn ghost" id="b-edit">Editar metadados</button>
           ${catHrefItem ? `<a class="btn ghost" href="${catHrefItem}">Ver no catálogo</a>` : '<button class="btn ghost" id="b-match">Reconhecer no catálogo</button>'}
@@ -515,6 +527,16 @@ function itemPage(id) {
   </div>`;
 
   $('#b-done').onclick = async () => { await store.setFinished(id, !p?.finished); itemPage(id); };
+  $('#b-want').onclick = async () => {
+    const on = !wanted;
+    // A entrada da estante usa a chave item:ID; se a mesma obra estava na lista pelo catálogo, sai junto.
+    await store.toggleList('want', { key: wantKey, src: 'item', id: it.id, title: it.title, year: it.year, kind: it.kind, publisher: it.publisher, series: it.series, number: it.number }, on);
+    if (!on && it.catalogKey && store.inList('want', it.catalogKey)) await store.toggleList('want', store.lists().want[it.catalogKey], false);
+    it.wanted = on;
+    await store.saveItem(it);
+    toast(on ? 'Guardado em <a class="tlink" href="#/lista">Minha lista</a>.' : 'Saiu da Minha lista.');
+    itemPage(id);
+  };
   $('#b-edit').onclick = () => { $('#edit').classList.toggle('hidden'); $('#edit').scrollIntoView({ behavior: 'smooth' }); };
   if (remote) {
     $('#b-off').onclick = async (e) => {
@@ -935,6 +957,7 @@ async function boot() {
   pruneCache();
   await checkAchievements({ silent: !store.ach().seeded });
   updateLevelChip();
+  updateWantCount();
   window.addEventListener('hashchange', route);
   route();
   // Reescaneia a pasta vinculada (se houver) ao abrir — em silêncio.
