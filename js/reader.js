@@ -223,7 +223,7 @@ export async function openReader(item, { onClose, onFinished, getNext, onNext } 
   };
   root.querySelector('.r-guided').onclick = () => setGuided(!guided);
 
-  const isSpread = () => double && mode !== 'vertical' && window.innerWidth > window.innerHeight && window.innerWidth >= 700;
+  const isSpread = () => !guided && double && mode !== 'vertical' && window.innerWidth > window.innerHeight && window.innerWidth >= 700;
 
   // --- Progresso de leitura (persistência) ---------------------------------------------
   const persist = () => {
@@ -240,7 +240,7 @@ export async function openReader(item, { onClose, onFinished, getNext, onNext } 
   // --- Chrome: contadores, barra de progresso, pageinput --------------------------------
   const updateChrome = () => {
     const shown = isSpread() && page > 0 && page + 1 < count ? `${page + 1}–${page + 2}` : `${page + 1}`;
-    counter.textContent = `${shown} / ${count}`;
+    counter.textContent = `${shown} / ${count}${guided && panels.length > 1 ? ` · quadro ${panelIdx + 1}/${panels.length}` : ''}`;
     slider.value = page + 1;
     jump.value = page + 1;
     topbar.style.width = `${Math.round(((page + 1) / count) * 100)}%`;
@@ -286,86 +286,125 @@ export async function openReader(item, { onClose, onFinished, getNext, onNext } 
     updateChrome();
   }
 
-  // --- Guided View: zoom por painéis ---------------------------------------------------
+  // --- Guided View: zoom quadro a quadro -------------------------------------------------
+  const panelCache = new Map();   // "página:modo" → quadros detectados (pixels da imagem natural)
+  let enterAtEnd = false;          // voltando de uma página: começa no último quadro dela
+
+  const imgReady = (img) => new Promise((r) => (img.complete && img.naturalWidth ? r() : img.addEventListener('load', r, { once: true })));
+  // Caixa da imagem na tela antes do zoom. offset* não muda com transform (getBoundingClientRect muda).
+  const imgBox = (img) => ({ ox: img.offsetLeft, oy: img.offsetTop, k: img.offsetWidth / (img.naturalWidth || 1) });
+  const resetZoom = () => {
+    stage.style.setProperty('--gz-s', '1');
+    stage.style.setProperty('--gz-x', '0px');
+    stage.style.setProperty('--gz-y', '0px');
+  };
+  const clearMap = () => stage.querySelector('.r-pmap')?.remove();
+  // Holofote: escurece tudo fora do quadro atual (como nos leitores guiados comerciais).
+  const spot = document.createElement('div');
+  spot.className = 'r-spot hidden';
+  stage.after(spot);
+  const hideSpot = () => spot.classList.add('hidden');
+
+  function panelsFor(p, img) {
+    const key = `${p}:${mode}`;
+    if (!panelCache.has(key)) {
+      let found = [];
+      try { found = detectPanels(img, { rtl: mode === 'rtl' }); } catch { found = []; }
+      // Sem sarjetas (splash, arte sangrada): a página inteira é um quadro só — nada de grade inventada.
+      if (!found.length) found = [{ x: 0, y: 0, w: img.naturalWidth, h: img.naturalHeight }];
+      panelCache.set(key, found);
+    }
+    return panelCache.get(key);
+  }
+
   async function setGuided(on) {
     guided = !!on;
     zoomed = false;
-    if (guided) { await ensurePanels(); panelIdx = 0; applyPanel(); }
-    else { stage.classList.remove('guided'); stage.style.setProperty('--gz-x', '0'); stage.style.setProperty('--gz-y', '0'); stage.style.setProperty('--gz-s', '1'); }
+    if (guided) {
+      // Se estava em página dupla, redesenha uma página só; o showPaged entra no modo guiado.
+      if (stage.classList.contains('spread')) await showPaged({ map: true });
+      else await enterGuidedPage({ map: true });
+    } else {
+      clearMap();
+      hideSpot();
+      stage.classList.remove('guided');
+      stage.dataset.fit = fit;
+      resetZoom();
+      if (double && mode !== 'vertical' && window.innerWidth > window.innerHeight && window.innerWidth >= 700) render();
+    }
     updateChrome();
   }
-  async function ensurePanels() {
+
+  async function enterGuidedPage({ map = false } = {}) {
     const img = stage.querySelector('img');
-    if (!img) { panels = []; return; }
-    if (img.dataset.panelPage === String(page)) { panels = JSON.parse(img.dataset.panels || '[]'); return; }
-    await new Promise((r) => (img.complete ? r() : img.addEventListener('load', r, { once: true })));
-    panels = detectPanels(img, { rtl: mode === 'rtl' });
-    // Em páginas quase vazias ou splash, o detector pode achar 1 único painel. Nessa caso
-    // uma grade 2x3 dá sempre 6 "cells" úteis para o leitor avançar passo a passo.
-    if (panels.length < 2) {
-      const nw = img.naturalWidth, nh = img.naturalHeight;
-      const cols = 2, rows = 3, cw = Math.floor(nw / cols), ch = Math.floor(nh / rows);
-      panels = [];
-      for (let r = 0; r < rows; r++) {
-        const row = [];
-        for (let c = 0; c < cols; c++) row.push({ x: c * cw, y: r * ch, w: cw, h: ch });
-        if (mode === 'rtl') row.reverse();
-        panels.push(...row);
-      }
-    }
-    img.dataset.panelPage = String(page);
-    img.dataset.panels = JSON.stringify(panels);
-  }
-  function applyPanel() {
+    if (!img) return;
     stage.classList.add('guided');
-    stage.dataset.panelIdx = panelIdx;  // para depuração visível no DOM
+    stage.dataset.fit = 'contain';   // o zoom parte da página inteira cabendo na tela
+    await imgReady(img);
+    if (!img.isConnected) return;
+    panels = panelsFor(page, img);
+    panelIdx = enterAtEnd ? panels.length - 1 : 0;
+    enterAtEnd = false;
+    if (map && panels.length > 1) { hideSpot(); await flashMap(img); }
+    applyPanel();
+  }
+
+  /** Mostra por um instante os quadros encontrados, numerados, sobre a página inteira. */
+  function flashMap(img) {
+    clearMap();
+    resetZoom();
+    const { ox, oy, k } = imgBox(img);
+    const el = document.createElement('div');
+    el.className = 'r-pmap';
+    el.innerHTML = panels.map((p, i) => `<div class="r-pbox" style="left:${ox + p.x * k}px;top:${oy + p.y * k}px;width:${p.w * k}px;height:${p.h * k}px"><b>${i + 1}</b></div>`).join('');
+    stage.appendChild(el);
+    return new Promise((done) => setTimeout(() => {
+      el.classList.add('out');
+      setTimeout(() => { el.remove(); done(); }, 250);
+    }, 1100));
+  }
+
+  function applyPanel() {
     const img = stage.querySelector('img');
     if (!img || !panels.length) return;
+    stage.classList.add('guided');
+    stage.dataset.panelIdx = panelIdx;
     const p = panels[Math.max(0, Math.min(panelIdx, panels.length - 1))];
-    // Partimos das dimensões naturais do img e do stage, SEM ler getBoundingClientRect
-    // (que já poderia refletir o transform anterior).
+    stage.dataset.panel = `${p.x},${p.y},${p.w},${p.h}`;
     const sw = stage.clientWidth;
     const sh = stage.clientHeight;
-    const nw = img.naturalWidth;
-    const nh = img.naturalHeight;
-    if (!sw || !sh || !nw || !nh) return;
-    const margin = Math.min(sw, sh) * 0.04;
-    // Tamanho da imagem em modo "contain" (object-fit implícito do CSS do leitor).
-    const containScale = Math.min(sw / nw, sh / nh);
-    const dw = nw * containScale;
-    const dh = nh * containScale;
-    const ox = (sw - dw) / 2;
-    const oy = (sh - dh) / 2;
-    // Fator de zoom necessário para que o painel caiba no stage com a margem.
-    const z = Math.max(1, Math.min(
-      (sw - margin * 2) / (p.w * containScale),
-      (sh - margin * 2) / (p.h * containScale)
-    ));
-    // Transform aplicado no img: translate(dx, dy) scale(z) com origem 0 0.
-    // O img.local(0,0) fica em stage.(ox, oy); um ponto local (lx, ly) após o transform
-    // vai para stage.(ox + lx*z + dx, oy + ly*z + dy).
-    // Queremos que o centro do painel vire o centro do stage:
-    //   ox + ((p.x + p.w/2) * containScale) * z + dx = sw/2
-    const lcx = (p.x + p.w / 2) * containScale;   // em coords do img, não do stage
-    const lcy = (p.y + p.h / 2) * containScale;
-    const dx = sw / 2 - ox - lcx * z;
-    const dy = sh / 2 - oy - lcy * z;
+    const { ox, oy, k } = imgBox(img);
+    if (!sw || !sh || !k) return;
+    const margin = Math.min(sw, sh) * 0.03;
+    // Zoom para o quadro caber com margem; nunca encolhe a página e não passa de 6x.
+    const z = Math.max(1, Math.min((sw - 2 * margin) / (p.w * k), (sh - 2 * margin) / (p.h * k), 6));
+    // transform: translate(dx, dy) scale(z), origem no canto da imagem. Um ponto (lx, ly) da imagem
+    // na tela vai para (ox + lx·z + dx, oy + ly·z + dy). Centro do quadro → centro da tela.
+    const cx = (p.x + p.w / 2) * k;
+    const cy = (p.y + p.h / 2) * k;
     stage.style.setProperty('--gz-s', z);
-    stage.style.setProperty('--gz-x', `${dx}px`);
-    stage.style.setProperty('--gz-y', `${dy}px`);
+    stage.style.setProperty('--gz-x', `${sw / 2 - ox - cx * z}px`);
+    stage.style.setProperty('--gz-y', `${sh / 2 - oy - cy * z}px`);
+    // O quadro fica centralizado: holofote do tamanho dele na tela (só se houver mais de um quadro).
+    const w = p.w * k * z;
+    const h = p.h * k * z;
+    spot.style.cssText = `left:${(sw - w) / 2}px;top:${(sh - h) / 2}px;width:${w}px;height:${h}px`;
+    spot.classList.toggle('hidden', panels.length < 2);
+    updateChrome();
   }
+
   function guidedForward() {
-    if (!panels.length) { forward(); return; }
-    if (panelIdx < panels.length - 1) { panelIdx++; applyPanel(); }
-    else { forward(); }
+    if (panelIdx < panels.length - 1) { panelIdx++; applyPanel(); return; }
+    forward();
   }
   function guidedBackward() {
-    if (panelIdx > 0) { panelIdx--; applyPanel(); }
-    else { backward(); }
+    if (panelIdx > 0) { panelIdx--; applyPanel(); return; }
+    if (page > 0) enterAtEnd = true;
+    backward();
   }
 
   // --- Modo paginado -------------------------------------------------------------------
-  async function showPaged() {
+  async function showPaged({ map = false } = {}) {
     const want = page;
     const pages = isSpread() && page > 0 ? [page, page + 1].filter((p) => p < count) : [page];
     if (mode === 'rtl') pages.reverse();
@@ -375,15 +414,15 @@ export async function openReader(item, { onClose, onFinished, getNext, onNext } 
     stage.dataset.fit = fit;
     stage.innerHTML = urls.map((u) => `<img src="${u}" alt="" draggable="false">`).join('');
     stage.scrollTo(0, 0);
-    stage.style.setProperty('--gz-s', '1');
-    stage.style.setProperty('--gz-x', '0');
-    stage.style.setProperty('--gz-y', '0');
+    resetZoom();
+    clearMap();
+    if (!guided) hideSpot();
     updateChrome();
     updateThumbs();
     persist();
     for (let k = 1; k <= 4; k++) if (page + k < count) book.page(page + k).catch(() => {});
     book.trim(page);
-    if (guided) { await ensurePanels(); panelIdx = 0; applyPanel(); }
+    if (guided) await enterGuidedPage({ map });
   }
 
   const go = (next) => {
@@ -453,17 +492,19 @@ export async function openReader(item, { onClose, onFinished, getNext, onNext } 
     const quick = Date.now() - touch.t < 600;
     touch = null;
     // Swipe
-    if (!zoomed && !guided && quick && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      if ((dx < 0) !== (mode === 'rtl')) forward(); else backward();
+    if (!zoomed && quick && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      const ahead = (dx < 0) !== (mode === 'rtl');
+      if (guided) (ahead ? guidedForward : guidedBackward)();
+      else (ahead ? forward : backward)();
       return;
     }
     if (Math.abs(dx) > 10 || Math.abs(dy) > 10) return;
 
     if (guided) {
-      // No Guided View, qualquer toque avança o painel; toque em borda retrocede.
+      // Guided View: o terço do lado de "voltar" volta um quadro; o resto da tela avança.
       const x = e.clientX / window.innerWidth;
-      if (x < 0.15) guidedBackward();
-      else guidedForward();
+      const back = mode === 'rtl' ? x > 0.7 : x < 0.3;
+      (back ? guidedBackward : guidedForward)();
       return;
     }
 

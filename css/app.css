@@ -336,7 +336,7 @@ body.reading { overflow: hidden; }
 .vpage { max-width: 900px; margin: 0 auto; min-height: 70vh; display: grid; place-items: center; }
 .vpage.loaded { min-height: 0; }
 .vpage img { width: 100%; display: block; }
-.r-ui { position: absolute; inset: 0; pointer-events: none; transition: opacity .2s; }
+.r-ui { position: absolute; inset: 0; z-index: 3; pointer-events: none; transition: opacity .2s; }
 .r-ui.hidden { opacity: 0; }
 .r-ui.hidden * { pointer-events: none !important; }
 .r-top, .r-bottom { pointer-events: auto; position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 10px; background: rgba(10, 10, 14, .88); backdrop-filter: blur(8px); }
@@ -499,3 +499,13 @@ label.btn.busy { opacity: .7; pointer-events: none; }
 .wcard { position: relative; min-width: 0; }
 .wrm { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; border-radius: 50%; border: 0; cursor: pointer; background: rgba(12, 12, 18, .85); color: var(--fg); font-size: 17px; line-height: 1; display: grid; place-items: center; }
 .wrm:hover { background: var(--bad); color: #fff; }
+
+/* Guided View: mapa dos quadros encontrados (aparece por um instante ao ativar) */
+.r-pmap { position: absolute; inset: 0; pointer-events: none; z-index: 2; transition: opacity .25s; }
+.r-pmap.out { opacity: 0; }
+.r-pbox { position: absolute; border: 3px solid var(--accent); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0); background: rgba(255, 201, 60, .08); }
+.r-pbox b { position: absolute; top: 6px; left: 6px; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 13px; display: grid; place-items: center; background: var(--accent); color: #17130a; font-size: 14px; }
+
+/* Guided View: holofote escurece o que está fora do quadro atual */
+.r-spot { position: absolute; z-index: 1; pointer-events: none; border-radius: 4px; box-shadow: 0 0 0 200vmax rgba(0, 0, 0, .82); transition: left .35s cubic-bezier(.4, 0, .2, 1), top .35s cubic-bezier(.4, 0, .2, 1), width .35s cubic-bezier(.4, 0, .2, 1), height .35s cubic-bezier(.4, 0, .2, 1); }
+.r-spot.hidden { display: none; }
