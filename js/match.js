@@ -1,6 +1,7 @@
 // Reconhecimento pelo catálogo: liga arquivos da estante às páginas da Marvel Database,
-// da DC Database e do AniList, e preenche os metadados a partir delas.
+// da DC Database, do AniList e (com chave do usuário) do Comic Vine.
 import * as D from './discover.js';
+import * as X from './extras.js';
 import { store } from './store.js';
 import { merge, enrich, applyAnilist, canonicalCharacter, norm } from './metadata.js';
 
@@ -10,7 +11,7 @@ const NOT_MANGA_PUBLISHERS = /image|dark horse|idw|boom|dynamite|marvel|dc comic
 
 /** Aplica os dados de uma obra do catálogo a um item da estante e salva. */
 export async function applyCatalog(it, w, { single = true } = {}) {
-  const meta = D.toItemMeta(w);
+  const meta = w.src === 'cv' ? X.cvToItemMeta(w) : D.toItemMeta(w);
   it.series = meta.series || it.series;
   if (w.src === 'anilist') {
     const { kind, seriesYear, series, ...rest } = meta;
@@ -49,17 +50,35 @@ export async function matchItem(it) {
     const cands = await D.wikiFind(series, it.number, { vol: it.volume || null, publisher: it.publisher || '' });
     return D.pickCandidate(cands, it.year);
   };
+  const tryCv = async () => {
+    // Comic Vine é usado como complemento (editoras indies). Consome quota, então só cai aqui no fim.
+    if (!X.cvEnabled() || it.number == null) return { status: 'none' };
+    const q = `${series} ${it.number}`.trim();
+    try {
+      const r = await X.cvSearchIssues(q);
+      const cands = (r.items || []).filter((e) => norm(e.seriesName) === norm(series) && parseFloat(e.number) === parseFloat(it.number))
+        .map((e) => ({ src: 'cv', id: e.id, coverYear: e.year, label: `${e.title} · Comic Vine${e.year ? ` · capa ${e.year}` : ''}` }));
+      return D.pickCandidate(cands, it.year);
+    } catch { return { status: 'none' }; }
+  };
 
   if (mangaLike) {
     const r = await tryManga();
     return r.status === 'ok' ? r : tryWiki();
   }
-  const r = await tryWiki();
-  return r.status === 'none' ? tryManga() : r;
+  let r = await tryWiki();
+  if (r.status === 'none') r = await tryManga();
+  if (r.status === 'none') r = await tryCv();
+  return r;
 }
 
-export function detailFor(c) {
-  return c.src === 'anilist' ? D.mangaDetail(c.id) : D.wikiIssue(c.src, c.id);
+export async function detailFor(c) {
+  if (c.src === 'anilist') return D.mangaDetail(c.id);
+  if (c.src === 'cv') {
+    const d = await X.cvIssueDetail(c.id);
+    return d;
+  }
+  return D.wikiIssue(c.src, c.id);
 }
 
 /** Reconhece vários itens (2 por vez, para não sobrecarregar as fontes). onEach(item, resultado). */

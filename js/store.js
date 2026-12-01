@@ -15,7 +15,13 @@ export const dayKey = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 const emptyStats = () => ({ key: 'stats', pagesRead: 0, finished: 0, night: 0, early: 0, days: {} });
-const defaultSettings = () => ({ key: 'settings', doublePage: true, fit: 'contain', autoMeta: true, autoCatalog: true });
+const defaultSettings = () => ({
+  key: 'settings', doublePage: true, fit: 'contain', autoMeta: true, autoCatalog: true,
+  // Opções pessoais, só neste aparelho
+  libraryKey: '', libraryName: '',   // Libby (OverDrive)
+  comicVineKey: '',                   // chave do usuário no Comic Vine
+  cloudAutoScan: true,                // reescanear a pasta vinculada ao abrir
+});
 const emptyLists = () => ({ key: 'lists', want: {}, follow: {} });
 // Campos guardados de cada obra do catálogo nas listas (o resto é buscado de novo quando precisa).
 const LIST_FIELDS = ['key', 'src', 'id', 'type', 'title', 'cover', 'date', 'year', 'kind', 'publisher', 'series', 'seriesName', 'number', 'edition', 'status'];

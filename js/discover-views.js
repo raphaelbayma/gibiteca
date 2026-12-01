@@ -4,6 +4,7 @@ import * as D from './discover.js';
 import { searchArchive, addArchiveItem, importFiles, addCommonsItem, saveOffline } from './sources.js';
 import { norm } from './metadata.js';
 import * as M from './match.js';
+import * as X from './extras.js';
 import { GENRE_PT, DEMOGRAPHIC_PT } from './catalog.js';
 import { esc, toast, enc, coverHtml, empty, hue, card, fmtBytes } from './ui.js';
 
@@ -85,6 +86,8 @@ function shelfIndex() {
 
 export function workHref(e) {
   if (e.isSeries || e.type === 'serie') return `#/serie/${e.src}/${enc(e.id)}`;
+  if (e.src === 'xkcd') return `#/webcomic/xkcd/${enc(e.id)}`;
+  if (e.src === 'libby') return e.url; // abre no Libby, por fora
   return `#/obra/${e.src}/${enc(e.id)}${e.src === 'ol' && e.edition ? `?ed=${enc(e.edition)}` : ''}`;
 }
 
@@ -126,7 +129,9 @@ const credits = () => `<div class="page"><p class="credits muted small">Catálog
 
 function discHead(tab, q = '') {
   const tabs = [['hub', '#/lancamentos', 'Destaques'], ['hqs', '#/lancamentos/hqs', 'HQs da semana'], ['mangas', '#/lancamentos/mangas', 'Mangás'],
-    ['livros', '#/lancamentos/livros', 'Livros e volumes'], ['gratis', '#/lancamentos/gratis', 'Grátis e livres'], ['lista', '#/lista', 'Minha lista']];
+    ['livros', '#/lancamentos/livros', 'Livros e volumes'], ['gratis', '#/lancamentos/gratis', 'Grátis e livres'],
+    ['biblioteca', '#/lancamentos/biblioteca', 'Biblioteca pública'], ['webcomics', '#/lancamentos/webcomics', 'Webcomics'],
+    ['lista', '#/lista', 'Minha lista']];
   return `<h1>Lançamentos</h1>
     <form class="gsearch" id="gsearch" role="search"><input type="search" name="q" value="${esc(q)}" placeholder="Buscar HQs, mangás, séries, personagens, autores…" autocomplete="off" enterkeyhint="search" aria-label="Buscar no catálogo"><button class="btn">Buscar</button></form>
     <div class="tabs">${tabs.map(([k, h, l]) => `<a class="tab ${k === tab ? 'on' : ''}" href="${h}">${l}</a>`).join('')}</div>`;
@@ -207,6 +212,20 @@ export function releasesHub() {
     ['volumes', 'Volumes recém-publicados', async (s) => {
       const r = await D.olList({ l: 'eng' });
       return xrow('Volumes e encadernados recém-publicados', r.items, { shelf: s, href: '#/lancamentos/livros?l=eng', sub: (e) => [fmtDay(e.date, e.datePrec), e.publisher].filter(Boolean).join(' · ') });
+    }],
+    store.settings().libraryKey && ['biblio', 'Novidades da sua biblioteca', async (s) => {
+      const items = await X.libraryNew(store.settings().libraryKey, 'comics');
+      if (!items.length) return '';
+      return `<section class="row"><div class="row-h"><h2>Novidades na sua biblioteca pública</h2><a href="#/lancamentos/biblioteca" class="more">Ver tudo</a></div><div class="scroller">${items.slice(0, 20).map((e) => libCard(e, s)).join('')}</div></section>`;
+    }],
+    ['xkcd', 'xkcd recentes', async (s) => {
+      const list = await X.xkcdRecent(20);
+      return xrow('xkcd — tirinhas desta semana', list, { shelf: s, href: '#/lancamentos/webcomics', sub: (e) => fmtDay(e.date) });
+    }],
+    ['kodansha', 'Kodansha USA', async (s) => {
+      const list = await X.kodanshaReleases();
+      if (!list.length) return '';
+      return xrow('Da Kodansha USA', list.filter((p) => p.cover).slice(0, 20), { shelf: s, sub: (e) => fmtShort(e.date) });
     }],
     ['ptbr', 'Publicados em português', async (s) => {
       const r = await D.olList({ l: 'por' });
@@ -769,7 +788,131 @@ export function freePage() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Reconhecimento em lote (Adicionar, Estante e página do item)
+// Página de uma tirinha xkcd (abre a imagem direto, sem reader completo — é 1 painel só).
+export async function xkcdPage(num) {
+  view().innerHTML = `<div class="page item"><a class="crumb" href="#/lancamentos/webcomics">← xkcd</a><div id="xw"><div class="spinner"></div></div></div>`;
+  try {
+    const w = await X.xkcdByNum(num);
+    const next = w.number < (await X.xkcdLatest()).number ? w.number + 1 : null;
+    const prev = w.number > 1 ? w.number - 1 : null;
+    $('#xw').innerHTML = `<div class="xkcd-page">
+      <h1>${esc(w.title)}</h1>
+      <p class="muted">${fmtDay(w.date)} · <a href="${esc(w.url)}" target="_blank" rel="noopener">xkcd.com ↗</a> · ${esc(w.license)}</p>
+      <div class="xkcd-img"><img src="${esc(w.cover)}" alt="${esc(w.alt)}" title="${esc(w.alt)}"></div>
+      <p class="xkcd-alt"><b>Alt:</b> ${esc(w.alt)}</p>
+      ${w.transcript ? `<details><summary>Transcrição</summary><pre class="xkcd-trans">${esc(w.transcript)}</pre></details>` : ''}
+      <div class="nb">
+        ${prev ? `<a class="btn ghost small" href="#/webcomic/xkcd/${prev}">‹ Anterior</a>` : '<span></span>'}
+        <a class="btn ghost small" href="#/webcomic/xkcd/${Math.floor(Math.random() * (w.number - 1)) + 1}">Aleatória</a>
+        ${next ? `<a class="btn ghost small" href="#/webcomic/xkcd/${next}">Próxima ›</a>` : '<span></span>'}
+      </div>
+    </div>`;
+  } catch (e) { $('#xw').innerHTML = empty('Não deu para abrir', esc(e.message)); }
+}
+
+// ---------------------------------------------------------------------------------------
+// Biblioteca pública (Libby/OverDrive): empréstimo digital via cartão de biblioteca.
+export function libraryPage() {
+  const p = qs();
+  const libKey = p.get('lib') || store.settings().libraryKey || '';
+  const libName = p.get('libname') || store.settings().libraryName || '';
+  const q = p.get('q') || '';
+  const qk = p.get('kind') || 'comics';
+  view().innerHTML = `<div class="page disc">${discHead('biblioteca')}
+    <div class="lib-note">
+      <p><b>Cartão de biblioteca pública.</b> O Libby (OverDrive) é um serviço gratuito usado por milhares de bibliotecas para empréstimo digital de HQs, mangás e livros, 100% legal. Primeiro escolha sua biblioteca. Depois pegue emprestado no app oficial deles; a leitura acontece lá.</p>
+      ${libKey ? `<p class="onshelf">Biblioteca atual: <b>${esc(libName || libKey)}</b> · <a href="#" id="l-unset">Trocar</a></p>` : ''}
+    </div>
+    ${!libKey ? `<form class="filters" id="lf">
+      <input name="city" type="search" class="fq" placeholder="Nome da cidade, estado ou país (em inglês)" autofocus>
+      <button class="btn">Procurar biblioteca</button>
+    </form><div id="lsres"></div>` : `
+    <form class="filters" id="lf2">
+      <div class="frow">
+        <div class="tabs seg">${[['comics', 'HQs e graphic novels'], ['manga', 'Mangás']].map(([k, l]) => `<a class="tab ${k === qk ? 'on' : ''}" data-kind="${k}">${l}</a>`).join('')}</div>
+        <input name="q" type="search" class="fq" placeholder="Buscar título, autor" value="${esc(q)}">
+      </div>
+    </form>
+    <div id="lgrid" class="grid">${skelCards(12)}</div>
+    <div id="lmore" class="more-wrap"></div>
+    `}
+  </div>${credits()}`;
+  bindHead();
+
+  if (!libKey) {
+    $('#lf').onsubmit = async (e) => {
+      e.preventDefault();
+      const city = e.target.city.value.trim();
+      if (!city) return;
+      const sres = $('#lsres');
+      sres.innerHTML = '<div class="spinner"></div>';
+      try {
+        const libs = await X.librarySearch(city);
+        sres.innerHTML = libs.length
+          ? `<p class="muted small">Escolha a sua biblioteca. O cartão é dela, pedido na própria biblioteca.</p>
+            <div class="lib-list">${libs.slice(0, 20).map((l) => `<button class="lib-item" data-key="${esc(l.key)}" data-name="${esc(l.name)}"><b>${esc(l.name)}</b><small>${esc(l.country)} · ${esc(l.kind)}</small></button>`).join('')}</div>`
+          : `<p class="muted">Nada encontrado para “${esc(city)}”. Tente o nome em inglês.</p>`;
+        sres.querySelectorAll('[data-key]').forEach((b) => b.onclick = async () => {
+          await store.saveSettings({ libraryKey: b.dataset.key, libraryName: b.dataset.name });
+          location.hash = '#/lancamentos/biblioteca';
+        });
+      } catch (err) { sres.innerHTML = `<p class="bad">${esc(err.message)}</p>`; }
+    };
+    return;
+  }
+
+  $('#l-unset')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    await store.saveSettings({ libraryKey: '', libraryName: '' });
+    location.hash = '#/lancamentos/biblioteca';
+  });
+  view().querySelectorAll('[data-kind]').forEach((t) => t.onclick = () => {
+    location.hash = hrefWith('#/lancamentos/biblioteca', { kind: t.dataset.kind, q });
+  });
+  const form = $('#lf2');
+  form.onsubmit = (e) => { e.preventDefault(); location.hash = hrefWith('#/lancamentos/biblioteca', { kind: qk, q: form.q.value.trim() }); };
+
+  const grid = $('#lgrid');
+  (async () => {
+    try {
+      const res = q
+        ? await X.librarySearchComics(libKey, q, 1)
+        : { items: await X.libraryNew(libKey, qk), total: null };
+      if (!grid.isConnected) return;
+      const shelf = shelfIndex();
+      if (!res.items.length) { grid.innerHTML = empty('Nada encontrado', 'Tente outro título ou veja as novidades da sua biblioteca.'); return; }
+      grid.innerHTML = res.items.map((e) => libCard(e, shelf)).join('');
+    } catch (err) { grid.innerHTML = empty('Não deu para consultar a biblioteca', esc(err.message)); }
+  })();
+}
+
+function libCard(e, shelf) {
+  const mine = shelf?.find(e);
+  const flag = mine ? '<span class="flag have">Na estante</span>'
+    : e.available ? '<span class="flag done">Disponível</span>' : '<span class="flag want">Em espera</span>';
+  return `<a class="card x" href="${esc(e.url)}" target="_blank" rel="noopener">${coverHtml(e)}${flag}<div class="ct">${esc(e.title)}</div><div class="cs">${esc([e.authors?.[0], e.year].filter(Boolean).join(' · '))}</div></a>`;
+}
+
+// ---------------------------------------------------------------------------------------
+// Webcomics gratuitos (hoje: xkcd)
+export function webcomicsPage() {
+  view().innerHTML = `<div class="page disc">${discHead('webcomics')}
+    <p class="muted small">Tirinhas e webcomics publicados pelos próprios autores de graça e com permissão para leitura e compartilhamento.</p>
+    <h3 class="sec">xkcd <small>CC BY-NC 2.5 · Randall Munroe</small></h3>
+    <div id="xg" class="grid">${skelCards(12)}</div>
+  </div>${credits()}`;
+  bindHead();
+  (async () => {
+    try {
+      const list = await X.xkcdRecent(24);
+      if (!$('#xg')?.isConnected) return;
+      const shelf = shelfIndex();
+      $('#xg').innerHTML = list.map((e) => xcard(e, { shelf, sub: fmtDay(e.date) })).join('');
+    } catch (err) { $('#xg').innerHTML = empty('Não deu para carregar', esc(err.message)); }
+  })();
+}
+
+
 export function matchLine(it, r) {
   const name = esc(it.fileName || it.title);
   if (r.status === 'ok') return `<p class="ok">✓ ${name} → <a href="#/item/${enc(it.id)}">${esc(it.title)}</a> <small class="muted">${esc(SRC[r.best?.src] || '')}</small></p>`;

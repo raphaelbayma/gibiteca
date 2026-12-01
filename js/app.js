@@ -9,6 +9,7 @@ import { matchItem, applyCatalog, detailFor } from './match.js';
 import { esc, toast, row, card, chips, coverHtml, empty, catHref, enc, fmtBytes, fmtDate, pct, hue } from './ui.js';
 import * as DV from './discover-views.js';
 import { pruneCache } from './discover.js';
+import * as Cloud from './cloud.js';
 
 const view = document.getElementById('view');
 const $ = (s, r = document) => r.querySelector(s);
@@ -32,6 +33,9 @@ const routes = [
   [/^#\/lancamentos\/mangas(?:\?.*)?$/, DV.mangaPage],
   [/^#\/lancamentos\/livros(?:\?.*)?$/, DV.booksPage],
   [/^#\/lancamentos\/gratis(?:\?.*)?$/, DV.freePage],
+  [/^#\/lancamentos\/biblioteca(?:\?.*)?$/, DV.libraryPage],
+  [/^#\/lancamentos\/webcomics$/, DV.webcomicsPage],
+  [/^#\/webcomic\/xkcd\/(\d+)$/, (n) => DV.xkcdPage(+n)],
   [/^#\/busca(?:\?.*)?$/, DV.searchPage],
   [/^#\/lista$/, DV.listPage],
   [/^#\/obra\/([^/?]+)\/([^?]+)(?:\?.*)?$/, DV.workPage],
@@ -522,6 +526,12 @@ function addPage() {
       </div>
       <div id="imp-log" class="log"></div>
     </section>
+    <section class="panel" id="cloud-sec">
+      <h2>Pasta vinculada (Google Drive, OneDrive, pasta local)</h2>
+      <p class="muted">Aponte para a pasta onde você guarda seus quadrinhos. No PC, aponte para a pasta que o <b>Google Drive para Desktop</b> ou o <b>OneDrive</b> sincronizam: todo arquivo que chegar lá entra na estante automaticamente, já reconhecido no catálogo.</p>
+      <div id="cloud-ui"></div>
+      <div id="cloud-log" class="log"></div>
+    </section>
     <section class="panel">
       <h2>Reconhecer a estante</h2>
       <p class="muted">Liga os itens que já estão na estante às páginas da Marvel, da DC e do AniList. Quando houver mais de uma edição possível, você escolhe. <span id="rec-count"></span></p>
@@ -602,6 +612,55 @@ function addPage() {
     handleFiles(files, { folder: true });
   });
   if (!window.matchMedia('(pointer: fine)').matches) view.querySelector('.fine-only')?.classList.add('hidden');
+
+  // Pasta vinculada: usa a File System Access API (Chrome/Edge no PC).
+  const cloudUi = $('#cloud-ui');
+  const cloudLog = $('#cloud-log');
+  async function renderCloud() {
+    if (!Cloud.hasFsAccess()) {
+      cloudUi.innerHTML = '<p class="muted small">Esse navegador não aceita pasta vinculada (Safari no iPhone). No iPhone, o botão de arquivos já mostra o iCloud, o Google Drive e o OneDrive através do app Arquivos — use por lá quando chegarem novidades.</p>';
+      return;
+    }
+    const rec = await Cloud.getLinkedFolder();
+    if (!rec) {
+      cloudUi.innerHTML = `<button class="btn" id="cloud-link">Vincular pasta</button>
+        <p class="muted small">Clique e escolha a pasta. O navegador vai lembrar dela e, toda vez que você abrir o app, ele importa o que é novo.</p>`;
+      $('#cloud-link').onclick = async () => {
+        try { await Cloud.linkFolder(); await renderCloud(); scanCloud(); }
+        catch (e) { toast(esc(e.message), { kind: 'err' }); }
+      };
+      return;
+    }
+    const when = rec.lastScanAt ? fmtDate(rec.lastScanAt) : 'ainda não escaneada';
+    cloudUi.innerHTML = `<p>Pasta vinculada: <b>${esc(rec.name)}</b> <small class="muted">(último escaneamento: ${esc(when)})</small></p>
+      <div class="actions">
+        <button class="btn" id="cloud-scan">Procurar novidades agora</button>
+        <label class="check"><input type="checkbox" id="cloud-auto" ${store.settings().cloudAutoScan !== false ? 'checked' : ''}> Procurar novidades sempre que o app abrir</label>
+        <button class="btn danger" id="cloud-unlink">Desvincular</button>
+      </div>`;
+    $('#cloud-scan').onclick = () => scanCloud();
+    $('#cloud-auto').onchange = (e) => store.saveSettings({ cloudAutoScan: e.target.checked });
+    $('#cloud-unlink').onclick = async () => {
+      if (!confirm('Desvincular esta pasta?')) return;
+      await Cloud.unlinkFolder(); await renderCloud(); cloudLog.innerHTML = '';
+    };
+  }
+  async function scanCloud() {
+    cloudLog.innerHTML = '<p>Procurando novos arquivos…</p>';
+    const counts = { file: 0, recognized: 0 };
+    try {
+      const r = await Cloud.scanLinkedFolder({ onProgress: (stage, data) => {
+        if (stage === 'scanned') cloudLog.innerHTML = `<p>Encontrados ${data.found} novos de ${data.visited} arquivos na pasta.</p>`;
+        else if (stage === 'importing') cloudLog.insertAdjacentHTML('beforeend', `<p>Importando ${data.n}…</p>`);
+        else if (stage === 'file') { counts.file += 1; if (data.status === 'ok') cloudLog.insertAdjacentHTML('beforeend', `<p class="ok">✓ ${esc(data.name)}</p>`); else cloudLog.insertAdjacentHTML('beforeend', `<p class="bad">✗ ${esc(data.name)} — ${esc(data.status)}</p>`); }
+        else if (stage === 'recognizing') cloudLog.insertAdjacentHTML('beforeend', `<p>Reconhecendo ${data.n} no catálogo…</p>`);
+        else if (stage === 'recognized' && data.status === 'ok') counts.recognized += 1;
+      } });
+      cloudLog.insertAdjacentHTML('beforeend', `<p class="ok"><b>Pronto.</b> ${r.imported} ${r.imported === 1 ? 'item importado' : 'itens importados'}${counts.recognized ? `, ${counts.recognized} reconhecido${counts.recognized === 1 ? '' : 's'} no catálogo` : ''}.</p>`);
+      await renderCloud();
+    } catch (e) { cloudLog.insertAdjacentHTML('beforeend', `<p class="bad">${esc(e.message)}</p>`); }
+  }
+  renderCloud();
 
   const unlinked = () => store.items().filter((i) => !i.catalogKey);
   const updateRecCount = () => {
@@ -710,6 +769,11 @@ async function settingsPage() {
       <label class="check"><input type="checkbox" id="s-meta" ${st.autoMeta ? 'checked' : ''}> Completar mangás e manhwas automaticamente pelo AniList ao adicionar</label>
     </section>
     <section class="panel">
+      <h2>Comic Vine</h2>
+      <p class="muted">Base de dados gigante de HQs americanas (Marvel, DC, Image, Dark Horse, IDW, Valiant, Boom, Dynamite). Com a sua chave, o "Reconhecer no catálogo" encontra séries que ficam de fora das wikis. <a href="https://comicvine.gamespot.com/api/" target="_blank" rel="noopener">Pegar chave grátis ↗</a></p>
+      <input id="s-cv" type="text" placeholder="Cole a chave aqui" value="${esc(st.comicVineKey || '')}" autocomplete="off" spellcheck="false" style="font-family:monospace;max-width:520px">
+    </section>
+    <section class="panel">
       <h2>Backup e sincronização</h2>
       <p class="muted">A biblioteca fica guardada em cada aparelho. Para levar metadados, progresso e conquistas do computador para o iPhone (ou o contrário), exporte aqui e importe no outro. Arquivos locais não vão no backup; itens por link, Internet Archive e magnet funcionam direto.</p>
       <div class="actions"><button class="btn" id="exp">Exportar backup</button><label class="btn ghost">Importar backup<input type="file" id="imp" accept="application/json,.json" hidden></label></div>
@@ -723,6 +787,7 @@ async function settingsPage() {
   </div>`;
   $('#s-double').onchange = (e) => store.saveSettings({ doublePage: e.target.checked });
   $('#s-meta').onchange = (e) => store.saveSettings({ autoMeta: e.target.checked });
+  $('#s-cv').onchange = (e) => { store.saveSettings({ comicVineKey: e.target.value.trim() }); toast(e.target.value.trim() ? 'Chave do Comic Vine guardada.' : 'Chave do Comic Vine removida.'); };
   $('#exp').onclick = () => {
     const blob = new Blob([JSON.stringify(store.exportData())], { type: 'application/json' });
     const a = document.createElement('a');
@@ -754,6 +819,16 @@ async function boot() {
   updateLevelChip();
   window.addEventListener('hashchange', route);
   route();
+  // Reescaneia a pasta vinculada (se houver) ao abrir — em silêncio.
+  if (store.settings().cloudAutoScan !== false) {
+    Cloud.getLinkedFolder().then((rec) => {
+      if (!rec) return;
+      // Só escaneia se já tem permissão sem precisar pedir — para não interromper o usuário.
+      Cloud.folderPermission(rec.handle).then((p) => {
+        if (p === 'granted') Cloud.scanLinkedFolder({ onProgress: () => {} }).catch(() => {});
+      });
+    }).catch(() => {});
+  }
   if ('serviceWorker' in navigator && window.isSecureContext) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

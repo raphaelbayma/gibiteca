@@ -418,3 +418,16 @@ label.btn.busy { opacity: .7; pointer-events: none; }
 .free-note { max-width: 760px; padding: 10px 14px; border-radius: 10px; background: rgba(79, 209, 139, .08); border: 1px solid rgba(79, 209, 139, .35); font-size: 14px; }
 .btn.static { cursor: default; }
 .btn.static:hover { filter: none; }
+
+/* Bonus views: Libby, xkcd, Pasta vinculada */
+.lib-note { padding: 10px 14px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--line); margin-bottom: 14px; }
+.lib-note p { margin: 4px 0; }
+.lib-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; margin-top: 10px; }
+.lib-item { text-align: left; background: var(--bg2); border: 1px solid var(--line); color: var(--fg); border-radius: 10px; padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.lib-item:hover { border-color: var(--accent); }
+.lib-item small { color: var(--muted); font-size: 12px; }
+.xkcd-page { max-width: 720px; margin: 0 auto; padding: 8px; }
+.xkcd-img { text-align: center; margin: 14px 0; }
+.xkcd-img img { max-width: 100%; height: auto; border-radius: 6px; background: #fff; padding: 6px; }
+.xkcd-alt { color: var(--muted); font-size: 14px; max-width: 640px; margin: 10px auto; }
+.xkcd-trans { white-space: pre-wrap; background: var(--bg2); padding: 10px; border-radius: 8px; font-size: 13px; }
