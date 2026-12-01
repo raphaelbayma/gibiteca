@@ -318,32 +318,38 @@ export async function openReader(item, { onClose, onFinished, getNext, onNext } 
   }
   function applyPanel() {
     stage.classList.add('guided');
+    stage.dataset.panelIdx = panelIdx;  // para depuração visível no DOM
     const img = stage.querySelector('img');
     if (!img || !panels.length) return;
     const p = panels[Math.max(0, Math.min(panelIdx, panels.length - 1))];
-    // Encaixa o painel dentro do stage com uma margem (--gm, 6% da menor dimensão).
+    // Partimos das dimensões naturais do img e do stage, SEM ler getBoundingClientRect
+    // (que já poderia refletir o transform anterior).
     const sw = stage.clientWidth;
     const sh = stage.clientHeight;
+    const nw = img.naturalWidth;
+    const nh = img.naturalHeight;
+    if (!sw || !sh || !nw || !nh) return;
     const margin = Math.min(sw, sh) * 0.04;
-    const sx = (sw - margin * 2) / p.w;
-    const sy = (sh - margin * 2) / p.h;
-    const scale = Math.min(sx, sy) * Math.min(img.naturalWidth / img.clientWidth || 1, 1);
-    // img já está em contain; calculamos o offset considerando onde o img se posiciona no stage.
-    const r = img.getBoundingClientRect();
-    const sr = stage.getBoundingClientRect();
-    const iox = r.left - sr.left;
-    const ioy = r.top - sr.top;
-    const iw = r.width; const ih = r.height;
-    const scaleToImg = iw / img.naturalWidth;
-    // Centro do painel na tela natural → em px na img exibida
-    const px = (p.x + p.w / 2) * scaleToImg + iox;
-    const py = (p.y + p.h / 2) * scaleToImg + ioy;
-    // Fator de zoom para que o painel caiba na área do stage
-    const dispW = p.w * scaleToImg; const dispH = p.h * scaleToImg;
-    // O Guided View só faz sentido quando zoom >= 1; nunca encolhemos a página.
-    const z = Math.max(1, Math.min((sw - margin * 2) / dispW, (sh - margin * 2) / dispH));
-    const dx = sw / 2 - px * z;
-    const dy = sh / 2 - py * z;
+    // Tamanho da imagem em modo "contain" (object-fit implícito do CSS do leitor).
+    const containScale = Math.min(sw / nw, sh / nh);
+    const dw = nw * containScale;
+    const dh = nh * containScale;
+    const ox = (sw - dw) / 2;
+    const oy = (sh - dh) / 2;
+    // Fator de zoom necessário para que o painel caiba no stage com a margem.
+    const z = Math.max(1, Math.min(
+      (sw - margin * 2) / (p.w * containScale),
+      (sh - margin * 2) / (p.h * containScale)
+    ));
+    // Transform aplicado no img: translate(dx, dy) scale(z) com origem 0 0.
+    // O img.local(0,0) fica em stage.(ox, oy); um ponto local (lx, ly) após o transform
+    // vai para stage.(ox + lx*z + dx, oy + ly*z + dy).
+    // Queremos que o centro do painel vire o centro do stage:
+    //   ox + ((p.x + p.w/2) * containScale) * z + dx = sw/2
+    const lcx = (p.x + p.w / 2) * containScale;   // em coords do img, não do stage
+    const lcy = (p.y + p.h / 2) * containScale;
+    const dx = sw / 2 - ox - lcx * z;
+    const dy = sh / 2 - oy - lcy * z;
     stage.style.setProperty('--gz-s', z);
     stage.style.setProperty('--gz-x', `${dx}px`);
     stage.style.setProperty('--gz-y', `${dy}px`);
