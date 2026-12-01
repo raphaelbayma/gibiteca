@@ -34,7 +34,8 @@ export function parseFilename(fileName) {
   const cm = clean.match(/\b(?:ch|cap|chapter|cap[ií]tulo)\.?\s*0*(\d+(?:\.\d+)?)\b/i);
   if (cm) { out.chapter = +cm[1]; clean = clean.replace(cm[0], ' '); }
   clean = clean.replace(/\s+/g, ' ').trim();
-  const nm = clean.match(/(?:#\s*|\s)0*(\d{1,4}(?:\.\d+)?)(?:\s*(?:of|de)\s*\d+)?\s*$/i);
+  // "Batman 404", "Batman #404", "Whiz Comics no. 2", "Tico-Tico nº 5"
+  const nm = clean.match(/(?:\s+(?:no\.?|n[º°o]\.?)\s*|#\s*|\s)0*(\d{1,4}(?:\.\d+)?)(?:\s*(?:of|de)\s*\d+)?\s*$/i);
   if (nm && nm.index > 0) { out.number = +nm[1]; clean = clean.slice(0, nm.index); }
   out.series = clean.replace(/[\s\-–:#.,]+$/, '').trim() || base;
   return out;
@@ -106,6 +107,14 @@ export function merge(item, meta, { overwrite = false } = {}) {
 }
 
 export function sagaIssueKey(series, n) { return `${norm(series)}#${n}`; }
+
+/** Nome vindo das wikis ("Spider-Man (Peter Parker)") → nome do catálogo ("Homem-Aranha") quando é um herói conhecido. */
+export function canonicalCharacter(label) {
+  const m = String(label).match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+  const names = m ? [m[1], m[2]] : [label];
+  const h = HEROES.find((x) => names.some((n) => x.aliases.includes(norm(n))));
+  return h ? h.name : label;
+}
 
 export function matchSagas(item) {
   const s = norm(item.series);

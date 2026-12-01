@@ -114,6 +114,22 @@ export function computeAchievements() {
   const genres = new Set(finished.flatMap((i) => i.genres || []));
   tiered(A, { id: 'genres', group: 'explorador', icon: '🎭' }, genres.size, [[8, 'prata', 'Eclético', 'Conclua histórias de 8 gêneros diferentes']]);
 
+  // Lançamentos: ler o que acabou de sair e cumprir a lista "Quero ler".
+  const fresh = finished.filter((i) => {
+    if (!i.releaseDate) return false;
+    const gap = progress.get(i.id).finishedAt - Date.parse(`${i.releaseDate}T00:00:00`);
+    return gap >= 0 && gap <= 31 * 864e5;
+  }).length;
+  tiered(A, { id: 'fresh', group: 'explorador', icon: '🗞️' }, fresh, [
+    [1, 'bronze', 'Saído do forno', 'Conclua uma edição até 30 dias depois do lançamento'],
+    [10, 'prata', 'Em dia com as bancas', 'Conclua 10 lançamentos até 30 dias depois de saírem'],
+    [40, 'ouro', 'Leitor de estreia', 'Conclua 40 lançamentos até 30 dias depois de saírem'],
+  ]);
+  tiered(A, { id: 'wish', group: 'explorador', icon: '⭐' }, finished.filter((i) => i.wanted).length, [
+    [1, 'bronze', 'Da lista para a leitura', 'Conclua um item que estava na sua lista Quero ler'],
+    [10, 'prata', 'Lista em dia', 'Conclua 10 itens da lista Quero ler'],
+  ]);
+
   // Dinâmicas por categoria (só aparecem para o que existe na biblioteca)
   const perValue = (dim, group, icon, tiers, min = 1) => {
     for (const { value, items: its } of buildIndex(items, dim, progress)) {

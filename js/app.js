@@ -4,8 +4,11 @@ import { DIMS, dimByKey, buildIndex, itemsIn, readingOrder } from './segments.js
 import { importFiles, addLink, searchArchive, addArchiveItem, saveOffline, dropOffline } from './sources.js';
 import { openReader } from './reader.js';
 import { checkAchievements, levelInfo, GROUPS } from './achievements.js';
-import { enrich, anilistLookup, applyAnilist, displayTitle, SAGAS, norm } from './metadata.js';
+import { enrich, displayTitle, SAGAS, norm } from './metadata.js';
+import { matchItem, applyCatalog, detailFor } from './match.js';
 import { esc, toast, row, card, chips, coverHtml, empty, catHref, enc, fmtBytes, fmtDate, pct, hue } from './ui.js';
+import * as DV from './discover-views.js';
+import { pruneCache } from './discover.js';
 
 const view = document.getElementById('view');
 const $ = (s, r = document) => r.querySelector(s);
@@ -23,7 +26,26 @@ const routes = [
   [/^#\/biblioteca$/, libraryPage],
   [/^#\/recentes$/, recentPage],
   [/^#\/ajustes$/, settingsPage],
+  // Catálogo além da estante
+  [/^#\/lancamentos(?:\?.*)?$/, DV.releasesHub],
+  [/^#\/lancamentos\/hqs(?:\?.*)?$/, DV.comicsWeekPage],
+  [/^#\/lancamentos\/mangas(?:\?.*)?$/, DV.mangaPage],
+  [/^#\/lancamentos\/livros(?:\?.*)?$/, DV.booksPage],
+  [/^#\/lancamentos\/gratis(?:\?.*)?$/, DV.freePage],
+  [/^#\/busca(?:\?.*)?$/, DV.searchPage],
+  [/^#\/lista$/, DV.listPage],
+  [/^#\/obra\/([^/?]+)\/([^?]+)(?:\?.*)?$/, DV.workPage],
+  [/^#\/serie\/([^/?]+)\/([^?]+)(?:\?.*)?$/, DV.seriesPage],
+  [/^#\/wcat\/([^/?]+)\/([^?]+)(?:\?.*)?$/, DV.wikiCatPage],
 ];
+
+// Item de navegação ativo: o próprio endereço ou os prefixos listados em data-also.
+function navActive(a, h) {
+  const href = a.getAttribute('href');
+  if (href === '#/') return h === '#/' || h === '#' || h === '';
+  const prefixes = [href, ...(a.dataset.also || '').split(' ').filter(Boolean)];
+  return prefixes.some((p) => h === p || h.startsWith(`${p}/`) || h.startsWith(`${p}?`));
+}
 
 function route() {
   const h = location.hash || '#/';
@@ -31,7 +53,7 @@ function route() {
     const m = h.match(re);
     if (m) {
       const args = m.slice(1).map((x) => (x ? decodeURIComponent(x) : x));
-      document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', h.startsWith(a.getAttribute('href')) && (a.getAttribute('href') !== '#/' || h === '#/')));
+      document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', navActive(a, h)));
       fn(...args);
       if (!h.startsWith('#/ler/')) window.scrollTo(0, 0);
       return;
@@ -69,8 +91,9 @@ function home() {
       <h1>Sua gibiteca começa aqui</h1>
       <p>Adicione HQs e mangás que você tem no aparelho (CBZ, CBR, PDF), cole um link direto ou um magnet, ou garimpe o acervo do Internet Archive.
       Tudo fica organizado por herói, saga, arco, editora e era, e cada leitura conta para suas conquistas.</p>
-      <div class="actions"><a class="btn" href="#/adicionar">Adicionar quadrinhos</a><a class="btn ghost" href="#/adicionar?ia">Explorar Internet Archive</a></div>
-    </div>`;
+      <div class="actions"><a class="btn" href="#/adicionar">Adicionar quadrinhos</a><a class="btn ghost" href="#/lancamentos">Ver lançamentos</a><a class="btn ghost" href="#/adicionar?ia">Explorar Internet Archive</a></div>
+    </div><div id="home-rel"></div>`;
+    DV.homeReleaseRows($('#home-rel'));
     return;
   }
   const P = store.progressMap();
@@ -111,6 +134,7 @@ function home() {
   html += row('Continuar lendo', reading.slice(0, 20), { sub: (i) => `${pct(i)}% lido` });
   html += row('Próximos da fila', nextUp);
   html += row('Últimos adicionados', recent, { href: '#/recentes' });
+  html += '<div id="home-rel"></div>';
 
   // Fileiras por segmentação: sagas, heróis, equipes, editoras, formatos
   const segRows = [
@@ -125,6 +149,7 @@ function home() {
   }
   html += row('Ainda não lidos', unread, { href: catHref('status', 'Não lidos') });
   view.innerHTML = html;
+  DV.homeReleaseRows($('#home-rel'));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -155,7 +180,8 @@ function explore(dimKey = 'characters') {
     }
   }
   view.innerHTML = `<div class="page">
-    <h1>Explorar</h1>
+    <h1>Explorar a estante</h1>
+    ${shelfTabs('exp')}
     <div class="tabs">${tabs}</div>
     <p class="muted">${esc(dim.label)} · ${idx.length} ${idx.length === 1 ? 'grupo' : 'grupos'}</p>
     ${idx.length ? `<div class="tiles">${tiles}</div>` : empty('Nada por aqui ainda', 'Adicione quadrinhos ou edite os metadados de um item para preencher esta segmentação.')}
@@ -263,7 +289,7 @@ function bindFilters(key, f, render) {
   });
 }
 
-const shelfTabs = (on) => `<div class="tabs"><a class="tab ${on === 'lib' ? 'on' : ''}" href="#/biblioteca">Toda a estante</a><a class="tab ${on === 'rec' ? 'on' : ''}" href="#/recentes">Últimos adicionados</a></div>`;
+const shelfTabs = (on) => `<div class="tabs"><a class="tab ${on === 'lib' ? 'on' : ''}" href="#/biblioteca">Toda a estante</a><a class="tab ${on === 'rec' ? 'on' : ''}" href="#/recentes">Últimos adicionados</a><a class="tab ${on === 'exp' ? 'on' : ''}" href="#/explorar">Por categoria</a></div>`;
 
 function libraryPage() {
   const f = loadFilters('libf', { q: '', from: '', to: '', kind: '', sort: 'order' });
@@ -326,7 +352,10 @@ function itemPage(id) {
     ['Arte', 'creators', it.artists], ['Gêneros', 'genres', it.genres], ['Era', 'era', [it.era]],
     ['Demografia', 'demographic', [it.demographic]],
   ].filter(([, , v]) => v && v.filter(Boolean).length);
-  const srcLabel = { file: 'Arquivo no aparelho', url: it.source.origin === 'archive' ? 'Internet Archive (streaming)' : 'Link direto (streaming)', magnet: 'Magnet (torrent)', torrent: 'Arquivo .torrent' }[it.source.type];
+  const urlLabel = { archive: 'Internet Archive (streaming)', commons: `Wikimedia Commons · ${it.license || 'licença livre'}` }[it.source.origin] || 'Link direto (streaming)';
+  const srcLabel = { file: 'Arquivo no aparelho', url: urlLabel, magnet: 'Magnet (torrent)', torrent: 'Arquivo .torrent' }[it.source.type];
+  const [catSrc, ...catRest] = (it.catalogKey || '').split(':');
+  const catHrefItem = it.catalogKey ? `#/obra/${catSrc}/${enc(catRest.join(':'))}` : null;
   const remote = it.source.type !== 'file';
 
   view.innerHTML = `<div class="page item">
@@ -342,7 +371,9 @@ function itemPage(id) {
           <button class="btn ghost" id="b-done">${p?.finished ? 'Marcar como não lido' : 'Marcar como lido'}</button>
           ${remote ? `<button class="btn ghost" id="b-off">${it.offline ? 'Remover do offline' : 'Guardar offline'}</button>` : ''}
           <button class="btn ghost" id="b-edit">Editar metadados</button>
+          ${catHrefItem ? `<a class="btn ghost" href="${catHrefItem}">Ver no catálogo</a>` : '<button class="btn ghost" id="b-match">Reconhecer no catálogo</button>'}
         </div>
+        <div id="match-box" class="log"></div>
         <dl class="meta">${meta.map(([label, dim, vals]) => `<dt>${label}</dt><dd>${chips(dim, vals.filter(Boolean))}</dd>`).join('')}</dl>
         ${it.summary ? `<p class="summary">${esc(it.summary)}</p>` : ''}
       </div>
@@ -353,7 +384,7 @@ function itemPage(id) {
       <div class="fields">${EDIT_FIELDS.map(([k, label, type, opts]) => field(it, k, label, type, opts)).join('')}</div>
       <div class="actions">
         <button class="btn" type="submit">Salvar</button>
-        <button class="btn ghost" type="button" id="b-anilist">Completar pelo AniList (mangá/manhwa)</button>
+        <button class="btn ghost" type="button" id="b-rematch">Reconhecer de novo no catálogo</button>
         <button class="btn ghost" type="button" id="b-series">Aplicar à série inteira</button>
         <button class="btn danger" type="button" id="b-del">Remover da biblioteca</button>
       </div>
@@ -407,17 +438,28 @@ function itemPage(id) {
     toast(`Aplicado a ${same.length} itens de ${esc(it.series)}.`);
     itemPage(id);
   };
-  $('#b-anilist').onclick = async (e) => {
-    e.target.disabled = true;
+  // Reconhecimento pelo catálogo (Marvel, DC, AniList): aplica direto ou pede para escolher.
+  const runMatch = async (b) => {
+    const label = b.textContent;
+    b.disabled = true;
+    b.textContent = 'Procurando…';
     try {
-      const a = await anilistLookup(it.series);
-      if (!a) throw new Error('Nada encontrado no AniList para esta série.');
-      applyAnilist(it, a);
-      await store.saveItem(it);
-      toast(`Completado com “${esc(a.matchedTitle)}”.`);
-      itemPage(id);
-    } catch (err) { toast(esc(err.message), { kind: 'err' }); e.target.disabled = false; }
+      const r = await matchItem(it);
+      if (r.status === 'ok') {
+        await applyCatalog(it, await detailFor(r.best));
+        toast('Reconhecido no catálogo.');
+        itemPage(id);
+        return;
+      }
+      $('#match-box').innerHTML = DV.matchLine(it, r);
+      $('#match-box').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } catch (err) { toast(esc(err.message), { kind: 'err' }); }
+    b.disabled = false;
+    b.textContent = label;
   };
+  DV.bindMatchChoices($('#match-box'), () => itemPage(id));
+  $('#b-match')?.addEventListener('click', (e) => runMatch(e.target));
+  $('#b-rematch').onclick = (e) => runMatch(e.target);
   $('#b-del').onclick = async () => {
     if (!confirm(`Remover “${it.title}” da biblioteca?`)) return;
     await store.removeItem(id);
@@ -473,8 +515,23 @@ function addPage() {
     <section class="panel">
       <h2>Arquivos do aparelho</h2>
       <p class="muted">CBZ, CBR, CB7, ZIP, RAR, PDF, imagens ou <code>.torrent</code>. No iPhone, o seletor abre o app Arquivos, onde aparecem também o iCloud e o Google Drive.</p>
-      <label class="drop" id="drop"><input type="file" id="files" multiple accept=".cbz,.cbr,.cb7,.zip,.rar,.7z,.pdf,.jpg,.jpeg,.png,.webp,.torrent,application/pdf,application/zip,application/x-bittorrent"><span>Escolher arquivos ou arrastar para cá</span></label>
+      <label class="drop" id="drop"><input type="file" id="files" multiple accept=".cbz,.cbr,.cb7,.zip,.rar,.7z,.pdf,.jpg,.jpeg,.png,.webp,.torrent,application/pdf,application/zip,application/x-bittorrent"><span>Escolher arquivos ou arrastar para cá (pastas também)</span></label>
+      <div class="add-opts">
+        <label class="btn ghost small fine-only"><span>Escolher uma pasta inteira</span><input type="file" id="folder" webkitdirectory multiple hidden></label>
+        <label class="check"><input type="checkbox" id="autocat" ${store.settings().autoCatalog !== false ? 'checked' : ''}> Reconhecer no catálogo (Marvel, DC, AniList) e completar série, número, data, autores e personagens</label>
+      </div>
       <div id="imp-log" class="log"></div>
+    </section>
+    <section class="panel">
+      <h2>Reconhecer a estante</h2>
+      <p class="muted">Liga os itens que já estão na estante às páginas da Marvel, da DC e do AniList. Quando houver mais de uma edição possível, você escolhe. <span id="rec-count"></span></p>
+      <button class="btn ghost" id="rec-btn">Reconhecer itens sem ligação</button>
+      <div id="rec-log" class="log"></div>
+    </section>
+    <section class="panel">
+      <h2>Grátis e livres</h2>
+      <p class="muted">Gibis em domínio público ou com licença livre, do Wikimedia Commons. Lê na hora ou baixa para a estante, sem restrição.</p>
+      <a class="btn ghost" href="#/lancamentos/gratis">Abrir o acervo livre</a>
     </section>
     <section class="panel">
       <h2>Link direto ou magnet</h2>
@@ -496,7 +553,14 @@ function addPage() {
   </div>`;
 
   const log = $('#imp-log');
-  const handleFiles = async (files) => {
+  const ARCHIVE_EXT = /\.(cbz|cbr|cb7|zip|rar|7z|pdf|torrent)$/i;
+  const handleFiles = async (files, { folder = false } = {}) => {
+    // De uma pasta, só os arquivos de quadrinho (páginas soltas viram itens separados se entrarem).
+    if (folder) {
+      files = files.filter((f) => ARCHIVE_EXT.test(f.name))
+        .sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, undefined, { numeric: true }));
+      if (!files.length) { toast('Nenhum CBZ, CBR, CB7 ou PDF nessa pasta.', { kind: 'err' }); return; }
+    }
     if (!files.length) return;
     log.innerHTML = `<p>Importando ${files.length} arquivo(s)…</p>`;
     const items = await importFiles(files, (name, status) => {
@@ -505,13 +569,53 @@ function addPage() {
     if (items.length) {
       log.insertAdjacentHTML('beforeend', `<p><a href="#/item/${enc(items[0].id)}">Abrir ${esc(items[0].title)}</a>${items.length > 1 ? ` e mais ${items.length - 1}` : ''}</p>`);
       toast(`${items.length} item(ns) adicionados.`);
+      const pending = items.filter((i) => !i.catalogKey);
+      if ($('#autocat')?.checked && pending.length) {
+        await DV.recognizeInto(pending, log);
+        updateRecCount();
+      }
     }
   };
   $('#files').onchange = (e) => handleFiles([...e.target.files]);
+  $('#folder').onchange = (e) => handleFiles([...e.target.files], { folder: true });
+  $('#autocat').onchange = (e) => store.saveSettings({ autoCatalog: e.target.checked });
   const drop = $('#drop');
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); handleFiles([...e.dataTransfer.files]); });
+  drop.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    // As entradas precisam ser lidas agora: depois do evento o DataTransfer deixa de valer.
+    const entries = [...(e.dataTransfer.items || [])].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+    if (!entries.some((en) => en.isDirectory)) { handleFiles([...e.dataTransfer.files]); return; }
+    const files = [];
+    const walk = async (entry) => {
+      if (entry.isFile) { files.push(await new Promise((res, rej) => entry.file(res, rej))); return; }
+      const reader = entry.createReader();
+      for (;;) {
+        const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+        if (!batch.length) break;
+        for (const b of batch) await walk(b);
+      }
+    };
+    for (const en of entries) await walk(en);
+    handleFiles(files, { folder: true });
+  });
+  if (!window.matchMedia('(pointer: fine)').matches) view.querySelector('.fine-only')?.classList.add('hidden');
+
+  const unlinked = () => store.items().filter((i) => !i.catalogKey);
+  const updateRecCount = () => {
+    const n = unlinked().length;
+    $('#rec-count').textContent = n ? `${n} ${n === 1 ? 'item ainda sem ligação' : 'itens ainda sem ligação'}.` : 'Todos os itens já estão ligados ao catálogo.';
+    $('#rec-btn').disabled = !n;
+  };
+  updateRecCount();
+  $('#rec-btn').onclick = async (e) => {
+    e.target.disabled = true;
+    $('#rec-log').innerHTML = '';
+    await DV.recognizeInto(unlinked(), $('#rec-log'), 'Reconhecendo a estante');
+    updateRecCount();
+  };
 
   $('#linkform').onsubmit = async (e) => {
     e.preventDefault();
@@ -534,30 +638,14 @@ function addPage() {
     if (!append) { page = 1; res.innerHTML = '<p class="muted">Buscando…</p>'; }
     try {
       const { total, docs } = await searchArchive(q, page, { yearFrom: +$('#iafrom').value || null, yearTo: +$('#iato').value || null });
-      const html = docs.map((d) => `<div class="card ia" data-id="${esc(d.id)}">
-        <div class="cover"><img src="${esc(d.cover)}" alt="" loading="lazy"></div>
-        <div class="ct">${esc(d.title)}</div><div class="cs">${esc([d.year, d.publisher].filter(Boolean).join(' · '))}</div>
-        <div class="ia-actions"><button class="btn small" data-act="read">Ler</button><button class="btn ghost small" data-act="add">+ Estante</button></div>
-      </div>`).join('');
+      const html = DV.iaCards(docs);
       if (append) res.insertAdjacentHTML('beforeend', html); else res.innerHTML = html || '<p class="muted">Nada encontrado.</p>';
       $('#iamore').innerHTML = page * 36 < total ? '<button class="btn ghost" id="iamorebtn">Carregar mais</button>' : '';
       $('#iamorebtn')?.addEventListener('click', () => { page++; runSearch(true); });
     } catch (err) { res.innerHTML = `<p class="bad">${esc(err.message)}</p>`; }
   };
   $('#iaform').onsubmit = (e) => { e.preventDefault(); runSearch(); };
-  $('#iares').addEventListener('click', async (e) => {
-    const btn = e.target.closest('button[data-act]');
-    if (!btn) return;
-    const id = btn.closest('[data-id]').dataset.id;
-    btn.disabled = true;
-    btn.textContent = '…';
-    try {
-      const existing = store.items().filter((i) => i.source.archiveId === id);
-      const items = existing.length ? existing : await addArchiveItem(id);
-      if (btn.dataset.act === 'read') location.hash = items.length === 1 ? `#/ler/${enc(items[0].id)}` : `#/item/${enc(items[0].id)}`;
-      else { btn.textContent = '✓ Na estante'; toast(`${items.length} item(ns) na estante.`); }
-    } catch (err) { toast(esc(err.message), { kind: 'err' }); btn.disabled = false; btn.textContent = btn.dataset.act === 'read' ? 'Ler' : '+ Estante'; }
-  });
+  DV.bindIaActions($('#iares'));
   runSearch();
   if (location.hash.includes('?ia')) $('#ia').scrollIntoView();
 }
@@ -661,6 +749,7 @@ async function settingsPage() {
 async function boot() {
   await store.init();
   requestPersistence();
+  pruneCache();
   await checkAchievements({ silent: !store.ach().seeded });
   updateLevelChip();
   window.addEventListener('hashchange', route);

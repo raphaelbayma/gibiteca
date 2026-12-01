@@ -249,6 +249,22 @@ export async function searchArchive(q, page = 1, { yearFrom, yearTo } = {}) {
   };
 }
 
+// --- Wikimedia Commons (domínio público e licenças livres) --------------------------------
+export async function addCommonsItem(w) {
+  const existing = store.items().filter((i) => i.source.commonsFile === w.id);
+  if (existing.length) return existing;
+  const name = decodeURIComponent(new URL(w.fileUrl).pathname.split('/').pop());
+  const item = baseItem(name, { type: 'url', ref: w.fileUrl, origin: 'commons', commonsFile: w.id }, { size: w.size || undefined });
+  const p = parseFilename(`${w.title}.pdf`);
+  merge(item, { series: p.series, number: p.number ?? item.number, volume: p.volume ?? item.volume }, { overwrite: true });
+  merge(item, { year: w.year || item.year, writers: w.authors || [], summary: w.synopsis || undefined });
+  item.cover = w.cover || null;
+  item.license = w.license;
+  item.catalogKey = w.key;
+  item.sourceUrl = w.url || null;
+  return [await finalize(item)];
+}
+
 const IA_PREF = [/\.cbz$/i, /\.cbr$/i, /\.cb7$/i, /\.pdf$/i];
 
 export async function addArchiveItem(identifier) {

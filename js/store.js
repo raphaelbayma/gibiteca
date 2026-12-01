@@ -7,6 +7,7 @@ const state = {
   stats: null,
   ach: null, // { key:'ach', unlocked: {id: isoDate} }
   settings: null,
+  lists: null, // { key:'lists', want: {chave: entrada}, follow: {chave: entrada} }
 };
 const listeners = new Set();
 
@@ -14,20 +15,24 @@ export const dayKey = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 const emptyStats = () => ({ key: 'stats', pagesRead: 0, finished: 0, night: 0, early: 0, days: {} });
-const defaultSettings = () => ({ key: 'settings', doublePage: true, fit: 'contain', autoMeta: true });
+const defaultSettings = () => ({ key: 'settings', doublePage: true, fit: 'contain', autoMeta: true, autoCatalog: true });
+const emptyLists = () => ({ key: 'lists', want: {}, follow: {} });
+// Campos guardados de cada obra do catálogo nas listas (o resto é buscado de novo quando precisa).
+const LIST_FIELDS = ['key', 'src', 'id', 'type', 'title', 'cover', 'date', 'year', 'kind', 'publisher', 'series', 'seriesName', 'number', 'edition', 'status'];
 
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 export const store = {
   async init() {
-    const [items, progress, stats, ach, settings] = await Promise.all([
-      db.all('items'), db.all('progress'), db.get('meta', 'stats'), db.get('meta', 'ach'), db.get('meta', 'settings'),
+    const [items, progress, stats, ach, settings, lists] = await Promise.all([
+      db.all('items'), db.all('progress'), db.get('meta', 'stats'), db.get('meta', 'ach'), db.get('meta', 'settings'), db.get('meta', 'lists'),
     ]);
     items.forEach((i) => state.items.set(i.id, i));
     progress.forEach((p) => state.progress.set(p.id, p));
     state.stats = stats || emptyStats();
     state.ach = ach || { key: 'ach', unlocked: {}, seeded: false };
     state.settings = { ...defaultSettings(), ...(settings || {}) };
+    state.lists = { ...emptyLists(), ...(lists || {}) };
   },
 
   on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
@@ -40,6 +45,24 @@ export const store = {
   stats() { return state.stats; },
   ach() { return state.ach; },
   settings() { return state.settings; },
+  lists() { return state.lists; },
+  inList(kind, key) { return !!state.lists[kind]?.[key]; },
+
+  /** Liga/desliga uma obra em "want" (Quero ler) ou "follow" (Acompanhando). Retorna se ficou na lista. */
+  async toggleList(kind, entry, on = !this.inList(kind, entry.key)) {
+    const list = state.lists[kind];
+    if (on) {
+      const slim = { addedAt: Date.now() };
+      for (const f of LIST_FIELDS) if (entry[f] != null) slim[f] = entry[f];
+      list[entry.key] = slim;
+    } else {
+      delete list[entry.key];
+      (state.lists.removed ||= {})[`${kind}:${entry.key}`] = Date.now();
+    }
+    await db.put('meta', state.lists);
+    this.emit('lists');
+    return on;
+  },
 
   async saveSettings(patch) {
     Object.assign(state.settings, patch);
@@ -124,7 +147,7 @@ export const store = {
   exportData() {
     return {
       app: 'gibiteca', version: 1, exportedAt: new Date().toISOString(),
-      items: this.items(), progress: [...state.progress.values()], stats: state.stats, ach: state.ach,
+      items: this.items(), progress: [...state.progress.values()], stats: state.stats, ach: state.ach, lists: state.lists,
     };
   },
 
@@ -152,6 +175,18 @@ export const store = {
       state.ach.unlocked = { ...data.ach.unlocked, ...state.ach.unlocked };
       await db.put('meta', state.ach);
     }
+    if (data.lists) {
+      // Junta as listas; uma remoção mais nova que a inclusão do outro aparelho vence.
+      const removed = { ...(data.lists.removed || {}), ...(state.lists.removed || {}) };
+      for (const kind of ['want', 'follow']) {
+        for (const [k, e] of Object.entries(data.lists[kind] || {})) {
+          if (state.lists[kind][k] || (removed[`${kind}:${k}`] || 0) > (e.addedAt || 0)) continue;
+          state.lists[kind][k] = e;
+        }
+      }
+      state.lists.removed = removed;
+      await db.put('meta', state.lists);
+    }
     this.emit('items');
   },
 
@@ -161,6 +196,7 @@ export const store = {
     state.progress.clear();
     state.stats = emptyStats();
     state.ach = { key: 'ach', unlocked: {}, seeded: true };
+    state.lists = emptyLists();
     this.emit('items');
   },
 };
