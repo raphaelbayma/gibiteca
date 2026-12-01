@@ -1,10 +1,10 @@
 // Service worker: app shell em cache para abrir offline; bibliotecas de CDN em cache sob demanda.
-const VERSION = 'gibiteca-v5';
+const VERSION = 'gibiteca-v6';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'js/app.js', 'js/db.js', 'js/store.js', 'js/catalog.js', 'js/metadata.js', 'js/formats.js',
   'js/sources.js', 'js/segments.js', 'js/achievements.js', 'js/reader.js', 'js/ui.js',
-  'js/discover.js', 'js/discover-views.js', 'js/match.js', 'js/cloud.js', 'js/extras.js',
+  'js/discover.js', 'js/discover-views.js', 'js/match.js', 'js/cloud.js', 'js/extras.js', 'js/panels.js',
   'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png',
 ];
 const CDN = /^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\.com)\//;
